@@ -515,4 +515,214 @@ function openCheckout() {
 
   successBox.style.display = "none";
   formError.textContent = "";
-  checkoutForm.style.display = 
+  checkoutForm.style.display = "block";
+  checkoutForm.scrollIntoView({behavior:"smooth", block:"start"});
+}
+
+function closeCheckout() {
+  checkoutForm.style.display = "none";
+  formError.textContent = "";
+}
+
+async function verifyLatestStock() {
+  const productIds = cart.map(item => item.id);
+
+  const {data, error} = await db
+    .from("products")
+    .select("id,name,is_available,stock_quantity,fulfillment_type")
+    .in("id", productIds);
+
+  if (error) throw error;
+
+  for (const item of cart) {
+    const product = (data || []).find(
+      p => String(p.id) === String(item.id)
+    );
+
+    if (!product || product.is_available === false) {
+      throw new Error(item.name + " is no longer available.");
+    }
+
+    if (product.fulfillment_type !== "on_request") {
+      const stock = Math.max(0, Number(product.stock_quantity || 0));
+
+      if (stock < item.quantity) {
+        throw new Error(
+          "Not enough stock for " + item.name +
+          ". Available quantity: " + stock
+        );
+      }
+    }
+  }
+}
+
+async function placeOrder(event) {
+  event.preventDefault();
+
+  if (!cart.length) {
+    formError.textContent = "Your cart is empty.";
+    return;
+  }
+
+  const customerName = document.getElementById("customerName").value.trim();
+  const customerPhone = document.getElementById("customerPhone").value.trim();
+  const deliveryAddress = document.getElementById("deliveryAddress").value.trim();
+  const notes = document.getElementById("orderNotes").value.trim();
+
+  if (!customerName || !customerPhone || !deliveryAddress) {
+    formError.textContent = "Please complete all required fields.";
+    return;
+  }
+
+  submitOrderBtn.disabled = true;
+  submitOrderBtn.textContent = "Checking stock...";
+  formError.textContent = "";
+
+  try {
+    await verifyLatestStock();
+
+    submitOrderBtn.textContent = "Submitting order...";
+
+    const orderItems = cart.map(item => ({
+      id: item.id,
+      name: item.name,
+      price: Number(item.price),
+      quantity: Number(item.quantity)
+    }));
+
+    const total = cart.reduce(
+      (sum, item) => sum + Number(item.price) * Number(item.quantity), 0
+    );
+
+    const {data, error} = await db.rpc("place_bigvee_order", {
+      p_customer_name: customerName,
+      p_customer_phone: customerPhone,
+      p_delivery_address: deliveryAddress,
+      p_notes: notes,
+      p_items: orderItems
+    });
+
+    if (error) throw error;
+
+    let orderNumber = "Received";
+
+    if (typeof data === "string" || typeof data === "number") {
+      orderNumber = data;
+    } else if (data && data.id) {
+      orderNumber = data.id;
+    } else if (data && data.order_id) {
+      orderNumber = data.order_id;
+    }
+
+    document.getElementById("orderId").textContent = orderNumber;
+    document.getElementById("successTotal").textContent = formatPrice(total);
+
+    const whatsappMessage =
+      "Hello BIGVEE Medical Stores. I have placed an order on your website.\n\n" +
+      "Order ID: " + orderNumber + "\n" +
+      "Name: " + customerName + "\n" +
+      "Phone: " + customerPhone + "\n" +
+      "Delivery Address: " + deliveryAddress + "\n\n" +
+      "Items:\n" +
+      cart.map(item =>
+        item.name + " x " + item.quantity +
+        " = " + formatPrice(item.price * item.quantity)
+      ).join("\n") +
+      "\n\nTotal: " + formatPrice(total);
+
+    document.getElementById("whatsappConfirm").href =
+      "https://wa.me/" + WHATSAPP_NUMBER +
+      "?text=" + encodeURIComponent(whatsappMessage);
+
+    cart = [];
+    saveCart();
+    renderCart();
+    customerForm.reset();
+    checkoutForm.style.display = "none";
+    successBox.style.display = "block";
+    successBox.scrollIntoView({behavior:"smooth", block:"center"});
+
+    await loadProducts();
+
+  } catch (error) {
+    console.error("Order error:", error);
+    formError.textContent =
+      error.message || "Unable to place your order. Please try again.";
+  } finally {
+    submitOrderBtn.disabled = false;
+    submitOrderBtn.textContent = "Place My Order";
+  }
+}
+
+async function loadProducts() {
+  showMessage("Connecting to BIGVEE products...");
+
+  const {data, error} = await db
+    .from("products")
+    .select("id,name,description,category,price,image_url,is_available,is_active,stock_quantity,fulfillment_type")
+    .eq("is_available", true)
+    .eq("is_active", true)
+    .order("created_at", {ascending:false});
+
+  if (error) {
+    console.error("Product loading error:", error);
+    showMessage("Unable to load products: " + error.message);
+    return;
+  }
+
+  allProducts = data || [];
+  renderCategories();
+  applyFilters();
+}
+
+searchInput.addEventListener("input", applyFilters);
+
+categoriesBox.addEventListener("click", event => {
+  const button = event.target.closest("[data-category]");
+  if (!button) return;
+
+  activeCategory = button.dataset.category;
+  renderCategories();
+  applyFilters();
+});
+
+productsList.addEventListener("click", event => {
+  const button = event.target.closest("[data-add]");
+  if (!button) return;
+
+  addToCart(button.dataset.add);
+});
+
+cartItemsBox.addEventListener("click", event => {
+  const minus = event.target.closest("[data-minus]");
+  const plus = event.target.closest("[data-plus]");
+  const remove = event.target.closest("[data-remove]");
+
+  if (minus) changeQuantity(minus.dataset.minus, -1);
+  if (plus) changeQuantity(plus.dataset.plus, 1);
+  if (remove) removeFromCart(remove.dataset.remove);
+});
+
+document.getElementById("checkoutBtn")
+  .addEventListener("click", openCheckout);
+
+document.getElementById("cancelCheckoutBtn")
+  .addEventListener("click", closeCheckout);
+
+document.getElementById("clearCartBtn").addEventListener("click", () => {
+  if (!cart.length) return;
+
+  if (confirm("Are you sure you want to clear your cart?")) {
+    cart = [];
+    saveCart();
+    renderCart();
+  }
+});
+
+customerForm.addEventListener("submit", placeOrder);
+
+renderCart();
+loadProducts();
+</script>
+</body>
+</html>
