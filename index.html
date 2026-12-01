@@ -49,7 +49,6 @@ nav a{color:white;font-size:14px;font-weight:bold;text-decoration:none}
 .order{background:#087443;color:white}
 .add-cart{background:#e6f2eb;color:#073b2a}
 .add-cart:disabled{background:#e8e8e8;color:#777;cursor:not-allowed}
-.order:hover,.add-cart:not(:disabled):hover{opacity:.85}
 .message{text-align:center;padding:28px 12px;color:#58665e;grid-column:1/-1}
 .about{background:#eaf4ee}
 .about-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:18px}
@@ -239,6 +238,12 @@ const SUPABASE_URL = "https://mvrvbpdfoqvsyuibrwzs.supabase.co";
 const SUPABASE_KEY = "sb_publishable_deplKvStHA5PrK5oXaFlCA_TX_L-DEd";
 const WHATSAPP_NUMBER = "2348108871435";
 
+if (!window.supabase) {
+  document.getElementById("productsList").innerHTML =
+    '<div class="message">Unable to load the product system. Please refresh the page.</div>';
+  throw new Error("Supabase library did not load.");
+}
+
 const db = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
 const productsList = document.getElementById("productsList");
@@ -339,14 +344,18 @@ function renderProducts(products) {
       stockClass = "out-stock";
     }
 
+    const image = product.image_url
+      ? `<img src="${escapeHTML(product.image_url)}" alt="${escapeHTML(product.name)}" loading="lazy" onerror="this.style.display='none'">`
+      : "";
+
+    const enquiry = encodeURIComponent(
+      "Hello BIGVEE Medical Stores, I am enquiring about " +
+      product.name + ". Price: " + formatPrice(product.price)
+    );
+
     return `
       <article class="product-card">
-        ${product.image_url ? `
-          <img src="${escapeHTML(product.image_url)}"
-            alt="${escapeHTML(product.name)}"
-            loading="lazy"
-            onerror="this.style.display='none'">
-        ` : ""}
+        ${image}
         <div class="product-info">
           <h3>${escapeHTML(product.name)}</h3>
           <p class="product-category">${escapeHTML(product.category || "Medical Equipment")}</p>
@@ -356,8 +365,8 @@ function renderProducts(products) {
           <button class="add-cart" data-add="${escapeHTML(product.id)}" ${available ? "" : "disabled"}>
             ${available ? "Add to Cart" : "Out of Stock"}
           </button>
-          <a class="order" href="https://wa.me/${WHATSAPP_NUMBER}?text=${encodeURIComponent("Hello BIGVEE Medical Stores, I am enquiring about " + product.name + ". Price: " + formatPrice(product.price))}" target="_blank" rel="noopener">
-            ${available ? "Enquire on WhatsApp" : "Ask About Availability"}
+          <a class="order" href="https://wa.me/${WHATSAPP_NUMBER}?text=${enquiry}" target="_blank" rel="noopener">
+            Enquire on WhatsApp
           </a>
         </div>
       </article>
@@ -392,7 +401,7 @@ function addToCart(productId) {
     return;
   }
 
-  if (!product.is_available || !canOrderProduct(product)) {
+  if (product.is_available === false || !canOrderProduct(product)) {
     alert("Sorry, this product is currently unavailable.");
     return;
   }
@@ -432,7 +441,7 @@ function changeQuantity(productId, amount) {
     product => String(product.id) === String(productId)
   );
 
-  if (!product || !product.is_available) {
+  if (!product || product.is_available === false) {
     alert("This product is no longer available. Please remove it from your cart.");
     return;
   }
@@ -479,9 +488,9 @@ function renderCart() {
         <p>Subtotal: ${formatPrice(item.price * item.quantity)}</p>
       </div>
       <div class="qty-controls">
-        <button data-minus="${escapeHTML(item.id)}">−</button>
+        <button data-minus="${escapeHTML(item.id)}" aria-label="Decrease quantity">−</button>
         <strong>${item.quantity}</strong>
-        <button data-plus="${escapeHTML(item.id)}">+</button>
+        <button data-plus="${escapeHTML(item.id)}" aria-label="Increase quantity">+</button>
         <button class="remove-btn" data-remove="${escapeHTML(item.id)}">Remove</button>
       </div>
     </div>
@@ -516,11 +525,227 @@ async function verifyLatestStock() {
 
   const {data, error} = await db
     .from("products")
-    .select("id,name,is_available,stock_quantity,fulfillment_type")
+    .select("id,name,is_available,is_active,stock_quantity,fulfillment_type,price")
     .in("id", productIds);
 
   if (error) throw error;
 
   for (const item of cart) {
     const product = (data || []).find(
-      p =>
+      p => String(p.id) === String(item.id)
+    );
+
+    if (!product || product.is_available === false ||
+        product.is_active === false) {
+      throw new Error(item.name + " is no longer available.");
+    }
+
+    if (!isOnRequest(product) &&
+        Number(item.quantity) > getStock(product)) {
+      throw new Error(
+        "Only " + getStock(product) + " unit(s) of " +
+        product.name + " are currently available."
+      );
+    }
+  }
+}
+
+async function loadProducts() {
+  showMessage("Loading BIGVEE products...");
+
+  try {
+    const {data, error} = await db
+      .from("products")
+      .select("id,name,description,category,price,image_url,is_available,is_active,stock_quantity,fulfillment_type")
+      .eq("is_available", true)
+      .eq("is_active", true)
+      .order("created_at", {ascending:false});
+
+    if (error) throw error;
+
+    allProducts = data || [];
+
+    if (!allProducts.length) {
+      showMessage("No products are currently available.");
+      return;
+    }
+
+    // Remove unavailable products from saved carts and
+    // limit quantities to the current available stock.
+    cart = cart.filter(item => {
+      const product = allProducts.find(
+        p => String(p.id) === String(item.id)
+      );
+      return product && canOrderProduct(product);
+    });
+
+    cart = cart.map(item => {
+      const product = allProducts.find(
+        p => String(p.id) === String(item.id)
+      );
+
+      if (!product || isOnRequest(product)) return item;
+
+      return {
+        ...item,
+        quantity: Math.min(
+          Math.max(1, Number(item.quantity) || 1),
+          getStock(product)
+        ),
+        price: Number(product.price || item.price || 0),
+        name: product.name
+      };
+    });
+
+    saveCart();
+    renderCategories();
+    applyFilters();
+    renderCart();
+
+  } catch (error) {
+    console.error("BIGVEE product loading error:", error);
+    showMessage(
+      "Products could not be loaded. Please refresh the page. Error: " +
+      (error.message || "Connection problem")
+    );
+  }
+}
+
+customerForm.addEventListener("submit", async function(event) {
+  event.preventDefault();
+
+  if (!cart.length) {
+    formError.textContent = "Your cart is empty.";
+    return;
+  }
+
+  const customerName = document.getElementById("customerName").value.trim();
+  const customerPhone = document.getElementById("customerPhone").value.trim();
+  const deliveryAddress = document.getElementById("deliveryAddress").value.trim();
+  const orderNotes = document.getElementById("orderNotes").value.trim();
+
+  if (!customerName || !customerPhone || !deliveryAddress) {
+    formError.textContent = "Please complete all required customer details.";
+    return;
+  }
+
+  submitOrderBtn.disabled = true;
+  submitOrderBtn.textContent = "Checking stock and placing order...";
+  formError.textContent = "";
+
+  try {
+    await verifyLatestStock();
+
+    const total = cart.reduce(
+      (sum, item) => sum + Number(item.price) * Number(item.quantity), 0
+    );
+
+    const orderItems = cart.map(item => ({
+      id: item.id,
+      name: item.name,
+      price: Number(item.price),
+      quantity: Number(item.quantity)
+    }));
+
+    const {data, error} = await db.rpc("place_bigvee_order", {
+      p_customer_name: customerName,
+      p_customer_phone: customerPhone,
+      p_delivery_address: deliveryAddress,
+      p_notes: orderNotes,
+      p_items: orderItems
+    });
+
+    if (error) throw error;
+
+    let newOrderId = data;
+
+    if (data && typeof data === "object") {
+      newOrderId = data.order_id || data.id || data;
+    }
+
+    const orderReference = String(newOrderId ?? "Received");
+
+    document.getElementById("orderId").textContent = orderReference;
+    document.getElementById("successTotal").textContent = formatPrice(total);
+
+    const whatsappMessage =
+      "Hello BIGVEE Medical Stores. I have placed an order on your website.\n\n" +
+      "Order ID: " + orderReference + "\n" +
+      "Name: " + customerName + "\n" +
+      "Phone: " + customerPhone + "\n" +
+      "Address: " + deliveryAddress + "\n\n" +
+      "Items:\n" +
+      cart.map(item =>
+        item.name + " x " + item.quantity +
+        " = " + formatPrice(item.price * item.quantity)
+      ).join("\n") +
+      "\n\nTotal: " + formatPrice(total) +
+      (orderNotes ? "\nNotes: " + orderNotes : "");
+
+    document.getElementById("whatsappConfirm").href =
+      "https://wa.me/" + WHATSAPP_NUMBER +
+      "?text=" + encodeURIComponent(whatsappMessage);
+
+    cart = [];
+    saveCart();
+    renderCart();
+    customerForm.reset();
+    checkoutForm.style.display = "none";
+    successBox.style.display = "block";
+    successBox.scrollIntoView({behavior:"smooth", block:"center"});
+
+  } catch (error) {
+    console.error("BIGVEE order error:", error);
+    formError.textContent =
+      error.message || "We could not place your order. Please try again.";
+  } finally {
+    submitOrderBtn.disabled = false;
+    submitOrderBtn.textContent = "Place My Order";
+  }
+});
+
+productsList.addEventListener("click", function(event) {
+  const button = event.target.closest("[data-add]");
+  if (button && !button.disabled) {
+    addToCart(button.dataset.add);
+  }
+});
+
+categoriesBox.addEventListener("click", function(event) {
+  const button = event.target.closest("[data-category]");
+  if (!button) return;
+
+  activeCategory = button.dataset.category;
+  renderCategories();
+  applyFilters();
+});
+
+searchInput.addEventListener("input", applyFilters);
+
+cartItemsBox.addEventListener("click", function(event) {
+  const minus = event.target.closest("[data-minus]");
+  const plus = event.target.closest("[data-plus]");
+  const remove = event.target.closest("[data-remove]");
+
+  if (minus) changeQuantity(minus.dataset.minus, -1);
+  if (plus) changeQuantity(plus.dataset.plus, 1);
+  if (remove) removeFromCart(remove.dataset.remove);
+});
+
+document.getElementById("checkoutBtn").addEventListener("click", openCheckout);
+document.getElementById("cancelCheckoutBtn").addEventListener("click", closeCheckout);
+
+document.getElementById("clearCartBtn").addEventListener("click", function() {
+  if (confirm("Are you sure you want to clear your cart?")) {
+    cart = [];
+    saveCart();
+    renderCart();
+    closeCheckout();
+  }
+});
+
+renderCart();
+loadProducts();
+</script>
+</body>
+</html>
