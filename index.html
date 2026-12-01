@@ -41,10 +41,15 @@ nav a{color:white;font-size:14px;font-weight:bold;text-decoration:none}
 .product-category{color:#68776e;font-size:12px;margin-bottom:8px}
 .product-description{font-size:13px;color:#58665e;margin-bottom:12px}
 .price{font-size:18px;color:#087443;font-weight:bold;margin-top:auto;margin-bottom:12px}
+.stock-label{font-size:13px;font-weight:bold;margin:0 0 5px}
+.in-stock{color:#087443}
+.out-stock{color:#b42318}
+.request-stock{color:#946200}
 .order,.add-cart{display:block;width:100%;padding:12px;border:0;border-radius:7px;text-align:center;font-size:14px;font-weight:bold;text-decoration:none;cursor:pointer;margin-top:8px}
 .order{background:#087443;color:white}
 .add-cart{background:#e6f2eb;color:#073b2a}
-.order:hover,.add-cart:hover{opacity:.85}
+.add-cart:disabled{background:#e8e8e8;color:#777;cursor:not-allowed}
+.order:hover,.add-cart:not(:disabled):hover{opacity:.85}
 .message{text-align:center;padding:28px 12px;color:#58665e;grid-column:1/-1}
 .about{background:#eaf4ee}
 .about-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:18px}
@@ -149,33 +154,25 @@ nav{gap:15px}
 <h2>My Shopping Cart</h2>
 <p>Add products to your cart and place your order securely.</p>
 </div>
-
 <div class="cart-box">
 <div id="cartItems"><p class="message">Your cart is empty.</p></div>
 <div class="cart-total" id="cartTotal">Total: ₦0</div>
-
 <button class="checkout" id="checkoutBtn">Proceed to Checkout</button>
 <button class="clear-cart" id="clearCartBtn">Clear Cart</button>
 
 <div class="checkout-form" id="checkoutForm">
 <h3>Customer Details</h3>
 <p>Please enter your details to complete your order.</p>
-
 <form id="customerForm">
 <label for="customerName">Full Name *</label>
 <input id="customerName" type="text" required minlength="2" placeholder="Enter your full name">
-
 <label for="customerPhone">Phone / WhatsApp Number *</label>
 <input id="customerPhone" type="tel" required minlength="7" placeholder="Enter your phone number">
-
 <label for="deliveryAddress">Delivery Address *</label>
 <textarea id="deliveryAddress" required minlength="5" placeholder="Enter your complete delivery address"></textarea>
-
 <label for="orderNotes">Additional Notes (Optional)</label>
 <textarea id="orderNotes" placeholder="Any special delivery instructions?"></textarea>
-
 <div id="formError" class="form-error"></div>
-
 <button class="submit-order" id="submitOrderBtn" type="submit">Place My Order</button>
 <button class="cancel-order" type="button" id="cancelCheckoutBtn">Cancel</button>
 </form>
@@ -292,6 +289,18 @@ function saveCart() {
   }
 }
 
+function isOnRequest(product) {
+  return product.fulfillment_type === "on_request";
+}
+
+function getStock(product) {
+  return Math.max(0, Number(product.stock_quantity || 0));
+}
+
+function canOrderProduct(product) {
+  return isOnRequest(product) || getStock(product) > 0;
+}
+
 function renderCategories() {
   const names = [...new Set(
     allProducts.map(product => product.category).filter(Boolean)
@@ -311,21 +320,49 @@ function renderProducts(products) {
     return;
   }
 
-  productsList.innerHTML = products.map(product => `
-    <article class="product-card">
-      ${product.image_url ? `
-        <img src="${escapeHTML(product.image_url)}" alt="${escapeHTML(product.name)}" loading="lazy" onerror="this.style.display='none'">
-      ` : ""}
-      <div class="product-info">
-        <h3>${escapeHTML(product.name)}</h3>
-        <p class="product-category">${escapeHTML(product.category || "Medical Equipment")}</p>
-        <p class="product-description">${escapeHTML(product.description || "")}</p>
-        <p class="price">${formatPrice(product.price)}</p>
-        <button class="add-cart" data-add="${escapeHTML(product.id)}">Add to Cart</button>
-        <a class="order" href="https://wa.me/${WHATSAPP_NUMBER}?text=${encodeURIComponent("Hello BIGVEE Medical Stores, I am interested in " + product.name + ". Price: " + formatPrice(product.price))}" target="_blank" rel="noopener">Order This Product</a>
-      </div>
-    </article>
-  `).join("");
+  productsList.innerHTML = products.map(product => {
+    const onRequest = isOnRequest(product);
+    const stock = getStock(product);
+    const available = canOrderProduct(product);
+
+    let stockText = "";
+    let stockClass = "";
+
+    if (onRequest) {
+      stockText = "Available on Request";
+      stockClass = "request-stock";
+    } else if (stock > 0) {
+      stockText = "In Stock: " + stock;
+      stockClass = "in-stock";
+    } else {
+      stockText = "Out of Stock";
+      stockClass = "out-stock";
+    }
+
+    return `
+      <article class="product-card">
+        ${product.image_url ? `
+          <img src="${escapeHTML(product.image_url)}"
+            alt="${escapeHTML(product.name)}"
+            loading="lazy"
+            onerror="this.style.display='none'">
+        ` : ""}
+        <div class="product-info">
+          <h3>${escapeHTML(product.name)}</h3>
+          <p class="product-category">${escapeHTML(product.category || "Medical Equipment")}</p>
+          <p class="product-description">${escapeHTML(product.description || "")}</p>
+          <p class="price">${formatPrice(product.price)}</p>
+          <p class="stock-label ${stockClass}">${stockText}</p>
+          <button class="add-cart" data-add="${escapeHTML(product.id)}" ${available ? "" : "disabled"}>
+            ${available ? "Add to Cart" : "Out of Stock"}
+          </button>
+          <a class="order" href="https://wa.me/${WHATSAPP_NUMBER}?text=${encodeURIComponent("Hello BIGVEE Medical Stores, I am enquiring about " + product.name + ". Price: " + formatPrice(product.price))}" target="_blank" rel="noopener">
+            ${available ? "Enquire on WhatsApp" : "Ask About Availability"}
+          </a>
+        </div>
+      </article>
+    `;
+  }).join("");
 }
 
 function applyFilters() {
@@ -349,13 +386,26 @@ function addToCart(productId) {
   const product = allProducts.find(
     item => String(item.id) === String(productId)
   );
-  if (!product) return;
+
+  if (!product) {
+    alert("Product not found. Please refresh the page.");
+    return;
+  }
+
+  if (!product.is_available || !canOrderProduct(product)) {
+    alert("Sorry, this product is currently unavailable.");
+    return;
+  }
 
   const existing = cart.find(
     item => String(item.id) === String(productId)
   );
 
   if (existing) {
+    if (!isOnRequest(product) && existing.quantity >= getStock(product)) {
+      alert("Sorry, only " + getStock(product) + " unit(s) are available.");
+      return;
+    }
     existing.quantity += 1;
   } else {
     cart.push({
@@ -375,7 +425,23 @@ function changeQuantity(productId, amount) {
   const item = cart.find(
     item => String(item.id) === String(productId)
   );
+
   if (!item) return;
+
+  const product = allProducts.find(
+    product => String(product.id) === String(productId)
+  );
+
+  if (!product || !product.is_available) {
+    alert("This product is no longer available. Please remove it from your cart.");
+    return;
+  }
+
+  if (amount > 0 && !isOnRequest(product) &&
+      item.quantity >= getStock(product)) {
+    alert("Only " + getStock(product) + " unit(s) are available.");
+    return;
+  }
 
   item.quantity += amount;
 
@@ -445,173 +511,16 @@ function closeCheckout() {
   formError.textContent = "";
 }
 
-async function placeOrder(event) {
-  event.preventDefault();
+async function verifyLatestStock() {
+  const productIds = cart.map(item => item.id);
 
-  if (!cart.length) {
-    formError.textContent = "Your cart is empty.";
-    return;
-  }
+  const {data, error} = await db
+    .from("products")
+    .select("id,name,is_available,stock_quantity,fulfillment_type")
+    .in("id", productIds);
 
-  const customerName =
-    document.getElementById("customerName").value.trim();
-  const customerPhone =
-    document.getElementById("customerPhone").value.trim();
-  const deliveryAddress =
-    document.getElementById("deliveryAddress").value.trim();
-  const notes =
-    document.getElementById("orderNotes").value.trim();
+  if (error) throw error;
 
-  if (customerName.length < 2 ||
-      customerPhone.length < 7 ||
-      deliveryAddress.length < 5) {
-    formError.textContent = "Please complete all required details.";
-    return;
-  }
-
-  submitOrderBtn.disabled = true;
-  submitOrderBtn.textContent = "Submitting your order...";
-  formError.textContent = "";
-
-  try {
-    const items = cart.map(item => ({
-      product_id: item.id,
-      quantity: Number(item.quantity)
-    }));
-
-    const {data, error} = await db.rpc("place_bigvee_order", {
-      p_customer_name: customerName,
-      p_customer_phone: customerPhone,
-      p_delivery_address: deliveryAddress,
-      p_notes: notes || "",
-      p_items: items
-    });
-
-    if (error) throw error;
-
-    if (!data) {
-      throw new Error("No order ID was returned. Please contact BIGVEE.");
-    }
-
-    const orderId = data;
-    const submittedItems = [...cart];
-    const displayedTotal = submittedItems.reduce(
-      (sum, item) => sum + item.price * item.quantity, 0
-    );
-
-    document.getElementById("orderId").textContent = orderId;
-    document.getElementById("successTotal").textContent =
-      formatPrice(displayedTotal);
-
-    const message =
-      "Hello BIGVEE Medical Stores!\n\n" +
-      "I have submitted an order on your website.\n" +
-      "Order ID: " + orderId + "\n" +
-      "Customer: " + customerName + "\n" +
-      "Phone: " + customerPhone + "\n" +
-      "Address: " + deliveryAddress + "\n\n" +
-      submittedItems.map(item =>
-        item.name + " x " + item.quantity
-      ).join("\n") +
-      "\n\nPlease confirm my order.";
-
-    document.getElementById("whatsappConfirm").href =
-      "https://wa.me/" + WHATSAPP_NUMBER +
-      "?text=" + encodeURIComponent(message);
-
-    cart = [];
-    saveCart();
-    renderCart();
-
-    customerForm.reset();
-    checkoutForm.style.display = "none";
-    successBox.style.display = "block";
-    successBox.scrollIntoView({behavior:"smooth", block:"center"});
-
-  } catch (error) {
-    console.error("BIGVEE checkout error:", error);
-    formError.textContent =
-      "Order could not be submitted: " +
-      (error.message || "Please try again or contact BIGVEE.");
-  } finally {
-    submitOrderBtn.disabled = false;
-    submitOrderBtn.textContent = "Place My Order";
-  }
-}
-
-categoriesBox.addEventListener("click", event => {
-  const button = event.target.closest("button[data-category]");
-  if (!button) return;
-
-  activeCategory = button.dataset.category;
-  renderCategories();
-  applyFilters();
-});
-
-productsList.addEventListener("click", event => {
-  const button = event.target.closest("button[data-add]");
-  if (button) addToCart(button.dataset.add);
-});
-
-cartItemsBox.addEventListener("click", event => {
-  const plus = event.target.closest("button[data-plus]");
-  const minus = event.target.closest("button[data-minus]");
-  const remove = event.target.closest("button[data-remove]");
-
-  if (plus) changeQuantity(plus.dataset.plus, 1);
-  if (minus) changeQuantity(minus.dataset.minus, -1);
-  if (remove) removeFromCart(remove.dataset.remove);
-});
-
-searchInput.addEventListener("input", applyFilters);
-
-document.getElementById("checkoutBtn").addEventListener("click", openCheckout);
-document.getElementById("cancelCheckoutBtn").addEventListener("click", closeCheckout);
-customerForm.addEventListener("submit", placeOrder);
-
-document.getElementById("clearCartBtn").addEventListener("click", () => {
-  if (cart.length && confirm("Are you sure you want to clear your cart?")) {
-    cart = [];
-    saveCart();
-    renderCart();
-    closeCheckout();
-  }
-});
-
-async function loadProducts() {
-  showMessage("Connecting to BIGVEE products...");
-
-  try {
-    const {data, error} = await db
-      .from("products")
-      .select("id,name,description,category,price,image_url,is_available")
-      .eq("is_available", true)
-      .order("created_at", {ascending:false});
-
-    if (error) {
-      console.error("Supabase product error:", error);
-      showMessage("Products could not load: " + error.message);
-      return;
-    }
-
-    allProducts = data || [];
-
-    if (!allProducts.length) {
-      showMessage("No available products were returned.");
-      return;
-    }
-
-    renderCategories();
-    applyFilters();
-
-  } catch (error) {
-    console.error("Website error:", error);
-    showMessage("Connection problem. Please refresh the page.");
-  }
-}
-
-renderCart();
-loadProducts();
-</script>
-</body>
-</html>
+  for (const item of cart) {
+    const product = (data || []).find(
+      p =>
