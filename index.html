@@ -14,7 +14,8 @@
 html{scroll-behavior:smooth}
 body{font-family:Arial,sans-serif;background:#f5f8f6;color:#24372d;line-height:1.55}
 header{background:#073b2a;color:white;text-align:center;padding:22px 12px}
-.logo{font-size:32px;font-weight:800;letter-spacing:2px}
+.logo{display:flex;align-items:center;justify-content:center;gap:12px;font-size:36px;font-weight:900;letter-spacing:2px}
+.logo-icon{width:48px;height:48px;background:white;color:#087443;border-radius:12px;display:flex;align-items:center;justify-content:center;font-size:32px}
 .brand-name{font-size:13px;letter-spacing:2px}
 .tagline{margin-top:7px;color:#d9e9df;font-size:14px}
 nav{background:#052e22;display:flex;justify-content:center;flex-wrap:wrap;gap:22px;padding:14px 8px;position:sticky;top:0;z-index:10}
@@ -107,9 +108,12 @@ nav{gap:15px}
 
 <body>
 <header id="home">
-<div class="logo">BIGVEE</div>
-<div class="brand-name">MEDICAL STORES</div>
-<p class="tagline">Your Trusted Medical Equipment Supplier</p>
+  <div class="logo">
+    <span class="logo-icon">✚</span>
+    <span>BIGVEE</span>
+  </div>
+  <div class="brand-name">MEDICAL STORES</div>
+  <p class="tagline">Your Trusted Medical Equipment Supplier</p>
 </header>
 
 <nav>
@@ -511,241 +515,4 @@ function openCheckout() {
 
   successBox.style.display = "none";
   formError.textContent = "";
-  checkoutForm.style.display = "block";
-  checkoutForm.scrollIntoView({behavior:"smooth", block:"start"});
-}
-
-function closeCheckout() {
-  checkoutForm.style.display = "none";
-  formError.textContent = "";
-}
-
-async function verifyLatestStock() {
-  const productIds = cart.map(item => item.id);
-
-  const {data, error} = await db
-    .from("products")
-    .select("id,name,is_available,is_active,stock_quantity,fulfillment_type,price")
-    .in("id", productIds);
-
-  if (error) throw error;
-
-  for (const item of cart) {
-    const product = (data || []).find(
-      p => String(p.id) === String(item.id)
-    );
-
-    if (!product || product.is_available === false ||
-        product.is_active === false) {
-      throw new Error(item.name + " is no longer available.");
-    }
-
-    if (!isOnRequest(product) &&
-        Number(item.quantity) > getStock(product)) {
-      throw new Error(
-        "Only " + getStock(product) + " unit(s) of " +
-        product.name + " are currently available."
-      );
-    }
-  }
-}
-
-async function loadProducts() {
-  showMessage("Loading BIGVEE products...");
-
-  try {
-    const {data, error} = await db
-      .from("products")
-      .select("id,name,description,category,price,image_url,is_available,is_active,stock_quantity,fulfillment_type")
-      .eq("is_available", true)
-      .eq("is_active", true)
-      .order("created_at", {ascending:false});
-
-    if (error) throw error;
-
-    allProducts = data || [];
-
-    if (!allProducts.length) {
-      showMessage("No products are currently available.");
-      return;
-    }
-
-    // Remove unavailable products from saved carts and
-    // limit quantities to the current available stock.
-    cart = cart.filter(item => {
-      const product = allProducts.find(
-        p => String(p.id) === String(item.id)
-      );
-      return product && canOrderProduct(product);
-    });
-
-    cart = cart.map(item => {
-      const product = allProducts.find(
-        p => String(p.id) === String(item.id)
-      );
-
-      if (!product || isOnRequest(product)) return item;
-
-      return {
-        ...item,
-        quantity: Math.min(
-          Math.max(1, Number(item.quantity) || 1),
-          getStock(product)
-        ),
-        price: Number(product.price || item.price || 0),
-        name: product.name
-      };
-    });
-
-    saveCart();
-    renderCategories();
-    applyFilters();
-    renderCart();
-
-  } catch (error) {
-    console.error("BIGVEE product loading error:", error);
-    showMessage(
-      "Products could not be loaded. Please refresh the page. Error: " +
-      (error.message || "Connection problem")
-    );
-  }
-}
-
-customerForm.addEventListener("submit", async function(event) {
-  event.preventDefault();
-
-  if (!cart.length) {
-    formError.textContent = "Your cart is empty.";
-    return;
-  }
-
-  const customerName = document.getElementById("customerName").value.trim();
-  const customerPhone = document.getElementById("customerPhone").value.trim();
-  const deliveryAddress = document.getElementById("deliveryAddress").value.trim();
-  const orderNotes = document.getElementById("orderNotes").value.trim();
-
-  if (!customerName || !customerPhone || !deliveryAddress) {
-    formError.textContent = "Please complete all required customer details.";
-    return;
-  }
-
-  submitOrderBtn.disabled = true;
-  submitOrderBtn.textContent = "Checking stock and placing order...";
-  formError.textContent = "";
-
-  try {
-    await verifyLatestStock();
-
-    const total = cart.reduce(
-      (sum, item) => sum + Number(item.price) * Number(item.quantity), 0
-    );
-
-    const orderItems = cart.map(item => ({
-      id: item.id,
-      name: item.name,
-      price: Number(item.price),
-      quantity: Number(item.quantity)
-    }));
-
-    const {data, error} = await db.rpc("place_bigvee_order", {
-      p_customer_name: customerName,
-      p_customer_phone: customerPhone,
-      p_delivery_address: deliveryAddress,
-      p_notes: orderNotes,
-      p_items: orderItems
-    });
-
-    if (error) throw error;
-
-    let newOrderId = data;
-
-    if (data && typeof data === "object") {
-      newOrderId = data.order_id || data.id || data;
-    }
-
-    const orderReference = String(newOrderId ?? "Received");
-
-    document.getElementById("orderId").textContent = orderReference;
-    document.getElementById("successTotal").textContent = formatPrice(total);
-
-    const whatsappMessage =
-      "Hello BIGVEE Medical Stores. I have placed an order on your website.\n\n" +
-      "Order ID: " + orderReference + "\n" +
-      "Name: " + customerName + "\n" +
-      "Phone: " + customerPhone + "\n" +
-      "Address: " + deliveryAddress + "\n\n" +
-      "Items:\n" +
-      cart.map(item =>
-        item.name + " x " + item.quantity +
-        " = " + formatPrice(item.price * item.quantity)
-      ).join("\n") +
-      "\n\nTotal: " + formatPrice(total) +
-      (orderNotes ? "\nNotes: " + orderNotes : "");
-
-    document.getElementById("whatsappConfirm").href =
-      "https://wa.me/" + WHATSAPP_NUMBER +
-      "?text=" + encodeURIComponent(whatsappMessage);
-
-    cart = [];
-    saveCart();
-    renderCart();
-    customerForm.reset();
-    checkoutForm.style.display = "none";
-    successBox.style.display = "block";
-    successBox.scrollIntoView({behavior:"smooth", block:"center"});
-
-  } catch (error) {
-    console.error("BIGVEE order error:", error);
-    formError.textContent =
-      error.message || "We could not place your order. Please try again.";
-  } finally {
-    submitOrderBtn.disabled = false;
-    submitOrderBtn.textContent = "Place My Order";
-  }
-});
-
-productsList.addEventListener("click", function(event) {
-  const button = event.target.closest("[data-add]");
-  if (button && !button.disabled) {
-    addToCart(button.dataset.add);
-  }
-});
-
-categoriesBox.addEventListener("click", function(event) {
-  const button = event.target.closest("[data-category]");
-  if (!button) return;
-
-  activeCategory = button.dataset.category;
-  renderCategories();
-  applyFilters();
-});
-
-searchInput.addEventListener("input", applyFilters);
-
-cartItemsBox.addEventListener("click", function(event) {
-  const minus = event.target.closest("[data-minus]");
-  const plus = event.target.closest("[data-plus]");
-  const remove = event.target.closest("[data-remove]");
-
-  if (minus) changeQuantity(minus.dataset.minus, -1);
-  if (plus) changeQuantity(plus.dataset.plus, 1);
-  if (remove) removeFromCart(remove.dataset.remove);
-});
-
-document.getElementById("checkoutBtn").addEventListener("click", openCheckout);
-document.getElementById("cancelCheckoutBtn").addEventListener("click", closeCheckout);
-
-document.getElementById("clearCartBtn").addEventListener("click", function() {
-  if (confirm("Are you sure you want to clear your cart?")) {
-    cart = [];
-    saveCart();
-    renderCart();
-    closeCheckout();
-  }
-});
-
-renderCart();
-loadProducts();
-</script>
-</body>
-</html>
+  checkoutForm.style.display = 
